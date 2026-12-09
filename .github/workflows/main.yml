@@ -1,0 +1,79 @@
+}
+          $rawPassword = @()
+          $rawPassword += $charSet.Upper | Get-Random -Count 4
+          $rawPassword += $charSet.Lower | Get-Random -Count 4
+          $rawPassword += $charSet.Number | Get-Random -Count 4
+          $rawPassword += $charSet.Special | Get-Random -Count 4
+          $password = -join ($rawPassword | Sort-Object { Get-Random })
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member "RDP"
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
+          echo "RDP_PASSWORD=$password" >> $env:GITHUB_ENV
+          
+      - name: Install Tailscale - @lucchese
+        run: |
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $installerPath = "$env:TEMP\tailscale.msi"
+          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
+          Start-Process msiexec.exe -ArgumentList "/i", ""$installerPath"", "/quiet", "/norestart" -Wait
+          Remove-Item $installerPath -Force
+          
+      - name: Connect Tailscale - @lucchese
+        run: |
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          $outFile = "$env:TEMP\ts_out.log"
+          $errFile = "$env:TEMP\ts_err.log"
+          $proc = Start-Process -FilePath $ts -ArgumentList "up", "--authkey=${{ secrets.TAILSCALE_AUTH_KEY }}", "--hostname=gh-runner-$env:GITHUB_RUN_ID" -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru -NoNewWindow
+          
+          $linkFound = $false
+          $timeoutSeconds = 300
+          $elapsed = 0
+          while (-not $proc.HasExited -and $elapsed -lt $timeoutSeconds) {
+              $content = if (Test-Path $outFile) { Get-Content $outFile -Raw -ErrorAction SilentlyContinue } else { "" }
+              $content += if (Test-Path $errFile) { Get-Content $errFile -Raw -ErrorAction SilentlyContinue } else { "" }
+              if (-not $linkFound -and $content -match "(https://login\.tailscale\.com/\S+)") {
+                  $link = $matches[1]
+                  "### Tailscale Linkn$link" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+                  Write-Host "Tailscale: $link"
+                  $linkFound = $true
+              }
+              Start-Sleep -Seconds 3
+              $elapsed += 3
+          }
+          $proc.WaitForExit()
+          $tsIP = & $ts ip -4
+          if (-not $tsIP) { exit 1 }
+          echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+      
+      - name: RDP Check - @lucchese
+        run: |
+          $testResult = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 3389
+          if (-not $testResult.TcpTestSucceeded) { exit 1 }
+          
+      - name: Manter conexão - @lucchese
+        run: |
+          $cmd1 = "cmdkey /generic:TERMSRV/$env:TAILSCALE_IP /user:RDP /pass:"$env:RDP_PASSWORD""
+          $cmd2 = "mstsc /v:$env:TAILSCALE_IP"
+      
+          Write-Host "n=== RDP CREDENTIALS || METODO NO PC - @luccheselindo ==="
+          Write-Host "Execute seu cmd como administrador e cole isto:"
+          Write-Host ""
+          Write-Host $cmd1
+          Write-Host $cmd2
+          Write-Host "==================n"
+      
+          Write-Host "--------------------------------------------------------------"
+      
+          Write-Host "n=== RDP CREDENTIALS || METODO MOBILE - @luccheselindo ==="
+          Write-Host "Address: $env:TAILSCALE_IP"
+          Write-Host "Username: RDP"
+          Write-Host "Senha: $env:RDP_PASSWORD"
+          Write-Host "==================n"
+      
+          "### Comandosn````$cmd1`n$cmd2`n``````" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      
+          while ($true) {
+              Write-Host "[$(Get-Date)] RDP Active - @lucchese"
+              Start-Sleep -Seconds 300
+          }
